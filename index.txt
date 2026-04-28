@@ -1,0 +1,569 @@
+const {
+  Client,
+  GatewayIntentBits,
+  Partials,
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  StringSelectMenuBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  PermissionsBitField
+} = require("discord.js");
+const fs = require("fs");
+
+// ========= KONFIG =========
+const TOKEN = process.env.TOKEN;
+
+// Fra dig:
+const AKTIVITETS_KANAL_ID = "1407728586781360311";
+const HENV_KLAGE_KATEGORI_ID = "1498347949464223906";
+const OPRET_HYGGESNAK_KANAL_ID = "1475593929834369067";
+const HEMS_KATEGORI_ID = "1458746560484606066";
+const PSY_KATEGORI_ID = "1458746694236897342";
+const ADMIN_ROLLER = ["1452949947623280681", "1403077937200369900"];
+
+// Sæt denne til en rigtig logs-kanal:
+const LOGS_KANAL_ID = "1436750959777812540";
+
+// Simple “database”
+if (!fs.existsSync("fravaer.json")) fs.writeFileSync("fravaer.json", "{}");
+if (!fs.existsSync("tickets.json")) fs.writeFileSync("tickets.json", '{"henv":0,"klage":0,"ans":0}');
+
+function log(guild, text) {
+  const ch = guild.channels.cache.get(LOGS_KANAL_ID);
+  if (ch) ch.send(text).catch(() => {});
+}
+
+function nextTicket(type) {
+  const data = JSON.parse(fs.readFileSync("tickets.json"));
+  data[type] = (data[type] || 0) + 1;
+  fs.writeFileSync("tickets.json", JSON.stringify(data, null, 2));
+  return String(data[type]).padStart(4, "0");
+}
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.DirectMessages
+  ],
+  partials: [Partials.Channel]
+});
+
+function isAdmin(member) {
+  return ADMIN_ROLLER.some(r => member.roles.cache.has(r));
+}
+
+client.once("ready", async () => {
+  console.log(`Logget ind som ${client.user.tag}`);
+
+  // Registrer simple slash commands globalt
+  const commands = [
+    { name: "henvendelse", description: "Vis henvendelses-panel" },
+    { name: "klage", description: "Vis klage-panel" },
+    { name: "ansogning", description: "Vis ansøgnings-panel" },
+    { name: "fravaer", description: "Vis fravær-panel" },
+    {
+      name: "dm",
+      description: "Send en DM til en bruger",
+      options: [
+        {
+          name: "bruger",
+          description: "Hvem skal have beskeden?",
+          type: 6,
+          required: true
+        },
+        {
+          name: "besked",
+          description: "Hvad skal der stå?",
+          type: 3,
+          required: true
+        }
+      ]
+    },
+    {
+      name: "delete",
+      description: "Slet en bestemt besked i denne kanal",
+      options: [
+        {
+          name: "id",
+          description: "Besked ID",
+          type: 3,
+          required: true
+        }
+      ]
+    },
+    {
+      name: "clear",
+      description: "Slet mange beskeder i denne kanal"
+    },
+    {
+      name: "aktivitetstjek",
+      description: "Send månedligt aktivitetstjek nu (manuel test)"
+    }
+  ];
+
+  await client.application.commands.set(commands);
+  console.log("Slash commands registreret.");
+});
+
+// ========= INTERACTIONS =========
+client.on("interactionCreate", async interaction => {
+  // ===== SLASH COMMANDS =====
+  if (interaction.isChatInputCommand()) {
+    const { commandName } = interaction;
+
+    // /henvendelse
+    if (commandName === "henvendelse") {
+      const embed = new EmbedBuilder()
+        .setTitle("Henvendelse")
+        .setDescription("Tryk på knappen for at oprette en henvendelses-ticket.")
+        .setColor(0x2b8fff);
+
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("opret_henv_ticket")
+          .setLabel("Opret henvendelse")
+          .setStyle(ButtonStyle.Primary)
+      );
+
+      await interaction.reply({ embeds: [embed], components: [row] });
+      return;
+    }
+
+    // /klage
+    if (commandName === "klage") {
+      const embed = new EmbedBuilder()
+        .setTitle("Klage")
+        .setDescription("Tryk på knappen for at oprette en klage-ticket.")
+        .setColor(0xff5555);
+
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("opret_klage_ticket")
+          .setLabel("Opret klage")
+          .setStyle(ButtonStyle.Danger)
+      );
+
+      await interaction.reply({ embeds: [embed], components: [row] });
+      return;
+    }
+
+    // /ansogning
+    if (commandName === "ansogning") {
+      const embed = new EmbedBuilder()
+        .setTitle("Ansøgning")
+        .setDescription("Vælg hvilken uddannelse du vil ansøge.")
+        .setColor(0x00ffaa);
+
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId("ansogning_uddan")
+        .setPlaceholder("Vælg uddannelse")
+        .addOptions(
+          { label: "HEMS", value: "HEMS" },
+          { label: "Psykolog", value: "PSY" }
+        );
+
+      const row = new ActionRowBuilder().addComponents(menu);
+
+      await interaction.reply({ embeds: [embed], components: [row] });
+      return;
+    }
+
+    // /fravaer
+    if (commandName === "fravaer") {
+      const embed = new EmbedBuilder()
+        .setTitle("Fravær")
+        .setDescription("Vælg hvilken type fravær du vil melde.")
+        .setColor(0xffff00);
+
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId("fravaer_type")
+        .setPlaceholder("Vælg fraværstype")
+        .addOptions(
+          { label: "Dagsfravær", value: "DAG" },
+          { label: "Fra dato til dato", value: "PERIODE" }
+        );
+
+      const row = new ActionRowBuilder().addComponents(menu);
+
+      await interaction.reply({ embeds: [embed], components: [row] });
+      return;
+    }
+
+    // /dm
+    if (commandName === "dm") {
+      if (!isAdmin(interaction.member)) {
+        return interaction.reply({ content: "Du har ikke adgang til denne kommando.", ephemeral: true });
+      }
+      const user = interaction.options.getUser("bruger");
+      const besked = interaction.options.getString("besked");
+      try {
+        await user.send(`📨 **Besked:**\n${besked}`);
+        await interaction.reply({ content: "DM sendt.", ephemeral: true });
+        log(interaction.guild, `DM sendt til ${user.tag} af ${interaction.user.tag}`);
+      } catch {
+        await interaction.reply({ content: "Kunne ikke sende DM.", ephemeral: true });
+      }
+      return;
+    }
+
+    // /delete
+    if (commandName === "delete") {
+      if (!isAdmin(interaction.member)) {
+        return interaction.reply({ content: "Du har ikke adgang til denne kommando.", ephemeral: true });
+      }
+      const id = interaction.options.getString("id");
+      try {
+        const msg = await interaction.channel.messages.fetch(id);
+        await msg.delete();
+        await interaction.reply({ content: "Besked slettet.", ephemeral: true });
+        log(interaction.guild, `${interaction.user.tag} slettede en besked i #${interaction.channel.name}`);
+      } catch {
+        await interaction.reply({ content: "Kunne ikke finde/slette beskeden.", ephemeral: true });
+      }
+      return;
+    }
+
+    // /clear
+    if (commandName === "clear") {
+      if (!isAdmin(interaction.member)) {
+        return interaction.reply({ content: "Du har ikke adgang til denne kommando.", ephemeral: true });
+      }
+      const msgs = await interaction.channel.bulkDelete(100, true).catch(() => null);
+      await interaction.reply({ content: `Slettede ${msgs ? msgs.size : 0} beskeder.`, ephemeral: true });
+      log(interaction.guild, `${interaction.user.tag} clearede #${interaction.channel.name}`);
+      return;
+    }
+
+    // /aktivitetstjek
+    if (commandName === "aktivitetstjek") {
+      if (!isAdmin(interaction.member)) {
+        return interaction.reply({ content: "Du har ikke adgang til denne kommando.", ephemeral: true });
+      }
+      const ch = interaction.guild.channels.cache.get(AKTIVITETS_KANAL_ID);
+      if (!ch) return interaction.reply({ content: "Aktivitetskanal ikke fundet.", ephemeral: true });
+
+      const embed = new EmbedBuilder()
+        .setTitle("Månedligt aktivitets-tjek")
+        .setDescription("Reager med 👍 hvis du stadig er aktiv.")
+        .setColor(0x00ff00);
+
+      const msg = await ch.send({ embeds: [embed] });
+      await msg.react("👍");
+      log(interaction.guild, "Aktivitets-tjek sendt manuelt.");
+      await interaction.reply({ content: "Aktivitets-tjek sendt.", ephemeral: true });
+      return;
+    }
+  }
+
+  // ===== BUTTONS =====
+  if (interaction.isButton()) {
+    const id = interaction.customId;
+
+    // Luk ticket (alle tickets undtagen ansøgning har denne knap)
+    if (id === "luk_ticket") {
+      await interaction.reply("Ticketen lukkes om 5 sekunder...");
+      setTimeout(() => {
+        interaction.channel.delete().catch(() => {});
+      }, 5000);
+      log(interaction.guild, `Ticket ${interaction.channel.name} lukket.`);
+      return;
+    }
+
+    // Accept / afvis ansøgning (anonymt)
+    if (id === "ansogning_accept" || id === "ansogning_afvis") {
+      const accepted = id === "ansogning_accept";
+
+      const embed = new EmbedBuilder()
+        .setTitle("Ansøgning behandlet")
+        .setDescription(`Status: ${accepted ? "✔️ Accepteret" : "❌ Afvist"}`)
+        .setColor(accepted ? 0x00ff00 : 0xff0000);
+
+      await interaction.update({ embeds: [embed], components: [] });
+
+      // Find ansøger (simpelt: første mention i kanalen)
+      const msgs = await interaction.channel.messages.fetch({ limit: 10 });
+      const last = msgs.last();
+      let user = null;
+      if (last && last.mentions.users.size > 0) {
+        user = last.mentions.users.first();
+      }
+
+      if (user) {
+        try {
+          if (accepted) {
+            await user.send("🎉 Du er blevet accepteret! Hold øje med næste træning – du vil få besked i god tid.");
+          } else {
+            await user.send("❌ Du er desværre blevet afvist. Du kan ansøge igen om en uge.");
+          }
+        } catch {}
+      }
+
+      log(interaction.guild, `Ansøgning ${interaction.channel.name} ${accepted ? "accepteret" : "afvist"}.`);
+
+      setTimeout(() => {
+        interaction.channel.delete().catch(() => {});
+      }, 10000);
+      return;
+    }
+
+    // Opret henvendelse-ticket
+    if (id === "opret_henv_ticket") {
+      const num = nextTicket("henv");
+      const ch = await interaction.guild.channels.create({
+        name: `henvendelse-${num}`,
+        parent: HENV_KLAGE_KATEGORI_ID,
+        permissionOverwrites: [
+          { id: interaction.guild.id, deny: [PermissionsBitField.Flags.ViewChannel] },
+          { id: interaction.user.id, allow: [PermissionsBitField.Flags.ViewChannel] },
+          ...ADMIN_ROLLER.map(r => ({
+            id: r,
+            allow: [PermissionsBitField.Flags.ViewChannel]
+          }))
+        ]
+      });
+
+      const embed = new EmbedBuilder()
+        .setTitle("Henvendelse-ticket")
+        .setDescription(`Hej ${interaction.user}, skriv din henvendelse her.`)
+        .setColor(0x2b8fff);
+
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("luk_ticket")
+          .setLabel("Luk ticket")
+          .setStyle(ButtonStyle.Danger)
+      );
+
+      await ch.send({ content: `${interaction.user}`, embeds: [embed], components: [row] });
+      await interaction.reply({ content: `Din henvendelse er oprettet: ${ch}`, ephemeral: true });
+      log(interaction.guild, `Henvendelse-ticket ${ch.name} oprettet af ${interaction.user.tag}`);
+      return;
+    }
+
+    // Opret klage-ticket
+    if (id === "opret_klage_ticket") {
+      const num = nextTicket("klage");
+      const ch = await interaction.guild.channels.create({
+        name: `klage-${num}`,
+        parent: HENV_KLAGE_KATEGORI_ID,
+        permissionOverwrites: [
+          { id: interaction.guild.id, deny: [PermissionsBitField.Flags.ViewChannel] },
+          { id: interaction.user.id, allow: [PermissionsBitField.Flags.ViewChannel] },
+          ...ADMIN_ROLLER.map(r => ({
+            id: r,
+            allow: [PermissionsBitField.Flags.ViewChannel]
+          }))
+        ]
+      });
+
+      const embed = new EmbedBuilder()
+        .setTitle("Klage-ticket")
+        .setDescription(`Hej ${interaction.user}, skriv din klage her.`)
+        .setColor(0xff5555);
+
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("luk_ticket")
+          .setLabel("Luk ticket")
+          .setStyle(ButtonStyle.Danger)
+      );
+
+      await ch.send({ content: `${interaction.user}`, embeds: [embed], components: [row] });
+      await interaction.reply({ content: `Din klage er oprettet: ${ch}`, ephemeral: true });
+      log(interaction.guild, `Klage-ticket ${ch.name} oprettet af ${interaction.user.tag}`);
+      return;
+    }
+  }
+
+  // ===== SELECT MENUS =====
+  if (interaction.isStringSelectMenu()) {
+    const id = interaction.customId;
+
+    // Ansøgning uddannelse
+    if (id === "ansogning_uddan") {
+      const udd = interaction.values[0]; // HEMS / PSY
+
+      const modal = new ModalBuilder()
+        .setCustomId(`ansogning_modal_${udd}`)
+        .setTitle(`Ansøgning – ${udd}`);
+
+      const felt = new TextInputBuilder()
+        .setCustomId("ansogning_svar")
+        .setLabel("Skriv din ansøgning (kort).")
+        .setStyle(TextInputStyle.Paragraph)
+        .setRequired(true);
+
+      modal.addComponents(new ActionRowBuilder().addComponents(felt));
+
+      await interaction.showModal(modal);
+      return;
+    }
+
+    // Fravær type
+    if (id === "fravaer_type") {
+      const type = interaction.values[0];
+
+      if (type === "DAG") {
+        const modal = new ModalBuilder()
+          .setCustomId("fravaer_dag_modal")
+          .setTitle("Dagsfravær");
+
+        const felt = new TextInputBuilder()
+          .setCustomId("dato")
+          .setLabel("Dato (YYYY-MM-DD)")
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true);
+
+        modal.addComponents(new ActionRowBuilder().addComponents(felt));
+        await interaction.showModal(modal);
+        return;
+      }
+
+      if (type === "PERIODE") {
+        const modal = new ModalBuilder()
+          .setCustomId("fravaer_periode_modal")
+          .setTitle("Fravær periode");
+
+        const start = new TextInputBuilder()
+          .setCustomId("start")
+          .setLabel("Startdato (YYYY-MM-DD)")
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true);
+
+        const slut = new TextInputBuilder()
+          .setCustomId("slut")
+          .setLabel("Slutdato (YYYY-MM-DD)")
+          .setStyle(TextInputStyle.Short)
+          .setRequired(true);
+
+        modal.addComponents(
+          new ActionRowBuilder().addComponents(start),
+          new ActionRowBuilder().addComponents(slut)
+        );
+
+        await interaction.showModal(modal);
+        return;
+      }
+    }
+  }
+
+  // ===== MODALS =====
+  if (interaction.isModalSubmit()) {
+    const id = interaction.customId;
+
+    // Ansøgning modal
+    if (id.startsWith("ansogning_modal_")) {
+      const udd = id.split("_").pop(); // HEMS / PSY
+      const svar = interaction.fields.getTextInputValue("ansogning_svar");
+
+      const num = nextTicket("ans");
+      const parentId = udd === "HEMS" ? HEMS_KATEGORI_ID : PSY_KATEGORI_ID;
+
+      const ch = await interaction.guild.channels.create({
+        name: `ans-${num}`,
+        parent: parentId,
+        permissionOverwrites: [
+          { id: interaction.guild.id, deny: [PermissionsBitField.Flags.ViewChannel] },
+          { id: interaction.user.id, allow: [PermissionsBitField.Flags.ViewChannel] },
+          ...ADMIN_ROLLER.map(r => ({
+            id: r,
+            allow: [PermissionsBitField.Flags.ViewChannel]
+          }))
+        ]
+      });
+
+      const embed = new EmbedBuilder()
+        .setTitle(`Ansøgning – ${udd}`)
+        .setDescription(`Ansøger: ${interaction.user}\n\n**Ansøgning:**\n${svar}`)
+        .setColor(0x00ffaa);
+
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("ansogning_accept")
+          .setLabel("Accepter")
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId("ansogning_afvis")
+          .setLabel("Afvis")
+          .setStyle(ButtonStyle.Danger)
+      );
+
+      await ch.send({ content: `${interaction.user}`, embeds: [embed], components: [row] });
+      await interaction.reply({ content: `Din ansøgning er oprettet: ${ch}`, ephemeral: true });
+      log(interaction.guild, `Ansøgning ${ch.name} oprettet (${udd}) af ${interaction.user.tag}`);
+      return;
+    }
+
+    // Fravær dag
+    if (id === "fravaer_dag_modal") {
+      const dato = interaction.fields.getTextInputValue("dato");
+      const data = JSON.parse(fs.readFileSync("fravaer.json"));
+      data[dato] = data[dato] || [];
+      if (!data[dato].includes(interaction.user.id)) data[dato].push(interaction.user.id);
+      fs.writeFileSync("fravaer.json", JSON.stringify(data, null, 2));
+
+      await interaction.reply({ content: `Du er meldt fraværende d. ${dato}`, ephemeral: true });
+      log(interaction.guild, `${interaction.user.tag} meldte dagsfravær d. ${dato}`);
+      return;
+    }
+
+    // Fravær periode
+    if (id === "fravaer_periode_modal") {
+      const start = interaction.fields.getTextInputValue("start");
+      const slut = interaction.fields.getTextInputValue("slut");
+
+      const data = JSON.parse(fs.readFileSync("fravaer.json"));
+      const key = `${start}_til_${slut}`;
+      data[key] = data[key] || [];
+      if (!data[key].includes(interaction.user.id)) data[key].push(interaction.user.id);
+      fs.writeFileSync("fravaer.json", JSON.stringify(data, null, 2));
+
+      await interaction.reply({ content: `Du er meldt fraværende fra ${start} til ${slut}`, ephemeral: true });
+      log(interaction.guild, `${interaction.user.tag} meldte fravær fra ${start} til ${slut}`);
+      return;
+    }
+  }
+});
+
+// ========= AUTO-VOICE =========
+client.on("voiceStateUpdate", async (oldState, newState) => {
+  // Joiner "Opret hygge snak"
+  if (!oldState.channelId && newState.channelId === OPRET_HYGGESNAK_KANAL_ID) {
+    const guild = newState.guild;
+    const baseName = "Hyggesnak";
+    const existing = guild.channels.cache.filter(
+      c => c.type === 2 && c.name.startsWith(baseName)
+    );
+    const num = existing.size + 1;
+
+    const parent = guild.channels.cache.get(OPRET_HYGGESNAK_KANAL_ID)?.parentId || null;
+
+    const ch = await guild.channels.create({
+      name: `${baseName} ${num}`,
+      type: 2,
+      parent
+    });
+
+    await newState.setChannel(ch).catch(() => {});
+    log(guild, `Auto-voice oprettet: ${ch.name}`);
+  }
+
+  // Hvis en hyggesnak-kanal bliver tom → slet
+  if (oldState.channel && oldState.channel.name.startsWith("Hyggesnak")) {
+    if (oldState.channel.members.size === 0) {
+      const guild = oldState.guild;
+      log(guild, `Auto-voice slettet: ${oldState.channel.name}`);
+      oldState.channel.delete().catch(() => {});
+    }
+  }
+});
+
+client.login(1498570715077677096);
